@@ -30,15 +30,6 @@ except ImportError:
 
 from utils import Config, Logger, FileManager
 
-# Languages gTTS names differently from the locale in the voice name.
-GTTS_LANGUAGE_ALIASES = {
-    'fil': 'tl',
-    'he': 'iw',
-    'jv': 'jw',
-    'nb': 'no',
-    'zh-HK': 'yue',
-}
-
 
 class VoiceoverGenerator:
     """Generate natural-sounding voiceover using free TTS engines"""
@@ -198,6 +189,21 @@ class VoiceoverGenerator:
         communicate = edge_tts.Communicate(text, self.voice, rate=rate, pitch=pitch_str)
         await communicate.save(str(output_path))
 
+    def _gtts_language(self) -> str:
+        """Language code gTTS uses for the configured voice, e.g. 'fr' for fr-FR-DeniseNeural"""
+        locale = re.search(r'\b([a-z]{2,3})-(?:[A-Z][a-z]{3}-)?([A-Z]{2})\b', str(self.voice))
+        if locale is None:
+            raise ValueError(f"gTTS cannot tell the language of voice {self.voice!r}")
+
+        language, region = locale.groups()
+        supported = tts_langs()
+        # The regional variant first: gTTS has its own fr-CA, pt-PT and zh-TW.
+        for code in (f'{language}-{region}', language):
+            code = GTTS_LANGUAGE_ALIASES.get(code, code)
+            if code in supported:
+                return code
+        raise ValueError(f"gTTS does not support the language of voice {self.voice!r}")
+
     def _generate_gtts(self, text: str, output_path: Path) -> None:
         """
         Generate voiceover using gTTS (FREE, basic quality)
@@ -216,21 +222,6 @@ class VoiceoverGenerator:
         except Exception as e:
             self.logger.error(f"Error generating gTTS voiceover: {e}")
             raise
-
-    def _gtts_language(self) -> str:
-        """Language code gTTS uses for the configured voice, e.g. 'fr' for fr-FR-DeniseNeural"""
-        locale = re.search(r'\b([a-z]{2,3})-(?:[A-Z][a-z]{3}-)?([A-Z]{2})\b', str(self.voice))
-        if locale is None:
-            raise ValueError(f"gTTS cannot tell the language of voice {self.voice!r}")
-
-        language, region = locale.groups()
-        supported = tts_langs()
-        # The regional variant first: gTTS has its own fr-CA, pt-PT and zh-TW.
-        for code in (f'{language}-{region}', language):
-            code = GTTS_LANGUAGE_ALIASES.get(code, code)
-            if code in supported:
-                return code
-        raise ValueError(f"gTTS does not support the language of voice {self.voice!r}")
 
     def _generate_offline_tts(self, text: str, output_path: Path) -> None:
         """Last-resort engine: renders with the OS speech synthesizer through
@@ -355,6 +346,15 @@ class VoiceoverGenerator:
 
         return english_voices
 
+
+# Languages gTTS names differently from the locale in the voice name.
+GTTS_LANGUAGE_ALIASES = {
+    'fil': 'tl',
+    'he': 'iw',
+    'jv': 'jw',
+    'nb': 'no',
+    'zh-HK': 'yue',
+}
 
 # Recommended voices for different styles
 RECOMMENDED_VOICES = {
