@@ -57,8 +57,10 @@ class VoiceoverGenerator:
         # Remove scene markers for TTS
         clean_text = self._clean_text_for_tts(script_text)
 
-        # Generate audio file
+        # Engines write to a .part file that is renamed once it is complete, so
+        # voiceover.mp3 is never a half-written file.
         output_path = video_dir / 'voiceover.mp3'
+        part_path = video_dir / 'voiceover.mp3.part'
 
         if not clean_text:
             raise ValueError("Nothing to speak: the text is empty once scene markers are removed")
@@ -84,18 +86,20 @@ class VoiceoverGenerator:
                 "edge-tts, gtts, pyttsx3 (pip install pyttsx3 for offline TTS)"
             )
 
+        self._remove_partial_output(part_path)
+
         engine_used = self.engine
         last_error = None
         for engine in engines_to_try:
             try:
                 if engine == 'edge-tts':
-                    self._generate_edge_tts(clean_text, output_path)
+                    self._generate_edge_tts(clean_text, part_path)
                 elif engine == 'gtts':
-                    self._generate_gtts(clean_text, output_path)
+                    self._generate_gtts(clean_text, part_path)
                 else:
-                    self._generate_offline_tts(clean_text, output_path)
+                    self._generate_offline_tts(clean_text, part_path)
 
-                if output_path.exists() and output_path.stat().st_size > 0:
+                if part_path.exists() and part_path.stat().st_size > 0:
                     engine_used = engine
                     last_error = None
                     break
@@ -105,7 +109,7 @@ class VoiceoverGenerator:
                 )
             except Exception as exc:
                 last_error = exc
-                self._remove_partial_output(output_path)
+                self._remove_partial_output(part_path)
                 remaining = engines_to_try[engines_to_try.index(engine) + 1:]
                 if remaining:
                     self.logger.warning(
@@ -114,6 +118,8 @@ class VoiceoverGenerator:
 
         if last_error is not None:
             raise last_error
+
+        part_path.replace(output_path)
         duration = self._get_audio_duration(output_path, clean_text)
 
         # Create voiceover data
@@ -152,7 +158,7 @@ class VoiceoverGenerator:
             try:
                 output_path.unlink()
                 self.logger.info(
-                    f"Removed incomplete voiceover file after failure: {output_path}"
+                    f"Removed incomplete voiceover file: {output_path}"
                 )
             except OSError as cleanup_exc:
                 self.logger.warning(
@@ -246,6 +252,7 @@ class VoiceoverGenerator:
                 'ffmpeg', '-y',
                 '-i', str(render_path),
                 '-codec:a', 'libmp3lame',
+                '-f', 'mp3',
                 str(output_path),
             ]
             try:

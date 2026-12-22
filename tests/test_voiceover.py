@@ -8,6 +8,17 @@ import voiceover as voiceover_module
 from voiceover import VoiceoverGenerator
 
 
+@pytest.fixture(autouse=True)
+def no_tts_service(monkeypatch):
+    """The fallback chain would otherwise reach a real service from a failing test."""
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("tests must not call a TTS service")
+
+    monkeypatch.setattr(voiceover_module.edge_tts, "Communicate", refuse)
+    monkeypatch.setattr(voiceover_module, "gTTS", refuse)
+
+
 @pytest.fixture
 def generator(tmp_path):
     config_file = tmp_path / "config.yaml"
@@ -271,3 +282,79 @@ def test_generate_offline_tts_raises_when_backend_writes_nothing(
 
     with pytest.raises(RuntimeError):
         generator._generate_offline_tts("Hello offline.", output_path)
+
+
+def test_failed_run_keeps_the_previous_voiceover(generator, tmp_path, monkeypatch):
+    output_path = tmp_path / "voiceover.mp3"
+    output_path.write_bytes(b"earlier good take")
+
+    def fail_halfway(text, path):
+        path.write_bytes(b"half an mp3")
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(generator, "_generate_edge_tts", fail_halfway)
+    monkeypatch.setattr(generator, "_generate_gtts", fail_halfway)
+    monkeypatch.setattr(generator, "_generate_offline_tts", fail_halfway)
+
+    with pytest.raises(RuntimeError):
+        generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert output_path.read_bytes() == b"earlier good take"
+    assert [p.name for p in tmp_path.glob("voiceover.mp3*")] == ["voiceover.mp3"]
+
+
+def test_voiceover_appears_only_once_complete(generator, tmp_path, monkeypatch):
+    output_path = tmp_path / "voiceover.mp3"
+    visible_while_writing = []
+
+    def slow_engine(text, path):
+        path.write_bytes(b"first half ")
+        visible_while_writing.append(output_path.exists())
+        with open(path, "ab") as fh:
+            fh.write(b"second half")
+
+    monkeypatch.setattr(generator, "_generate_edge_tts", slow_engine)
+
+    generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert visible_while_writing == [False]
+    assert output_path.read_bytes() == b"first half second half"
+    assert not (tmp_path / "voiceover.mp3.part").exists()
+
+
+def test_partial_file_from_a_killed_run_is_not_published(generator, tmp_path, monkeypatch):
+    (tmp_path / "voiceover.mp3.part").write_bytes(b"left by a killed run")
+
+    def write_nothing(text, path):
+        pass
+
+    monkeypatch.setattr(generator, "_generate_edge_tts", write_nothing)
+    monkeypatch.setattr(generator, "_generate_gtts", write_nothing)
+    monkeypatch.setattr(generator, "_generate_offline_tts", write_nothing)
+
+    with pytest.raises(RuntimeError):
+        generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert not (tmp_path / "voiceover.mp3").exists()
+
+
+def test_offline_conversion_names_the_mp3_format(generator, tmp_path, monkeypatch):
+    """ffmpeg cannot infer MP3 from the .part suffix, so it must be told."""
+
+    def fake_ffmpeg(command, check=None, capture_output=None, text=None):
+        assert command[command.index("-f") + 1] == "mp3"
+        with open(command[-1], "wb") as fh:
+            fh.write(b"fake mp3 bytes")
+
+    def fake_render(text, render_path):
+        render_path.write_bytes(b"fake render")
+
+    generator.engine = "offline"
+    monkeypatch.setattr(voiceover_module, "pyttsx3", types.SimpleNamespace())
+    monkeypatch.setattr(generator, "_run_offline_engine", fake_render)
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/ffmpeg")
+    monkeypatch.setattr(voiceover_module.subprocess, "run", fake_ffmpeg)
+
+    result = generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert result["engine"] == "offline"
