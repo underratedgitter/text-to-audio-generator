@@ -9,7 +9,7 @@ Turns text into an MP3 voiceover, from the command line or a small desktop windo
 | Engine | Notes |
 |---|---|
 | **edge-tts** (default) | Microsoft Edge's neural voices. Natural enough for narration, and free. |
-| **gTTS** | Google Translate's TTS. Flatter, but a dependable fallback. |
+| **gTTS** | Google Translate's TTS. Flatter, but a dependable fallback. Speaks the language of the configured voice, and is skipped if it does not support it. |
 | **offline** | System speech synthesizer via pyttsx3. Works with zero internet; requires ffmpeg for MP3 conversion. |
 
 All engines are imported defensively — if an engine is not installed, the tool skips it rather than failing at import.
