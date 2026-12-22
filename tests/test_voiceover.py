@@ -7,6 +7,7 @@ import aiohttp
 from edge_tts import exceptions as edge_exceptions
 import pytest
 
+from main import AudioPipeline
 from utils import Config
 import voiceover as voiceover_module
 from voiceover import VoiceoverGenerator
@@ -374,16 +375,18 @@ class FakeEdgeService:
     def __call__(self, text, voice, **options):
         # edge-tts has its own narrower retry; two nested loops would multiply.
         assert options["max_retries"] == 0
+        assert options["boundary"] == "WordBoundary"
         self.calls += 1
         return self
 
-    async def save(self, path):
-        with open(path, "wb") as fh:
-            fh.write(b"truncated")
-            if self.errors:
-                raise self.errors.pop(0)
-        with open(path, "wb") as fh:
-            fh.write(b"complete mp3")
+    async def stream(self):
+        # offset and duration are in the service's 100-nanosecond ticks.
+        yield {"type": "WordBoundary", "offset": 1_000_000, "duration": 4_000_000, "text": "Hello"}
+        yield {"type": "audio", "data": b"complete "}
+        if self.errors:
+            raise self.errors.pop(0)
+        yield {"type": "WordBoundary", "offset": 6_000_000, "duration": 5_000_000, "text": "world"}
+        yield {"type": "audio", "data": b"mp3"}
 
 
 @pytest.fixture
@@ -452,3 +455,48 @@ def test_edge_tts_does_not_retry_errors_a_retry_cannot_fix(
     assert service.calls == 1
     assert delays == []
     assert result["engine"] == "gtts"
+
+
+HELLO_WORLD_SRT = """1
+00:00:00,100 --> 00:00:00,500
+Hello
+
+2
+00:00:00,600 --> 00:00:01,100
+world
+
+"""
+
+
+def test_edge_tts_writes_word_timed_subtitles(generator, tmp_path, monkeypatch, delays):
+    # The dropped first attempt must not leave its words in the subtitles.
+    service = FakeEdgeService([aiohttp.ClientConnectionError("network down")])
+    monkeypatch.setattr(voiceover_module.edge_tts, "Communicate", service)
+
+    result = generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    subtitle_path = tmp_path / "voiceover.srt"
+    assert result["subtitle_file"] == str(subtitle_path)
+    assert subtitle_path.read_text(encoding="utf-8") == HELLO_WORLD_SRT
+
+
+def test_other_engines_leave_no_subtitles_from_an_earlier_run(generator, tmp_path, monkeypatch):
+    (tmp_path / "voiceover.srt").write_text(HELLO_WORLD_SRT, encoding="utf-8")
+    generator.engine = "gtts"
+    monkeypatch.setattr(
+        generator, "_generate_gtts", lambda text, path: path.write_bytes(b"gtts mp3")
+    )
+
+    result = generator.generate_voiceover({"full_script": "Goodbye."}, tmp_path)
+
+    assert result["subtitle_file"] is None
+    assert not (tmp_path / "voiceover.srt").exists()
+
+
+def test_pipeline_reports_the_subtitle_file(generator, tmp_path, monkeypatch):
+    monkeypatch.setattr(voiceover_module.edge_tts, "Communicate", FakeEdgeService([]))
+    pipeline = AudioPipeline(str(generator.config.config_path))
+
+    result = pipeline.generate_audio("Hello world.", output_id="captions")
+
+    assert result["subtitle_file"] == str(tmp_path / "output" / "captions" / "voiceover.srt")

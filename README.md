@@ -93,7 +93,7 @@ python src/main.py
 | `--output-id` | output folder under `output/`; defaults to a timestamp |
 | `--config` | config file; defaults to `config/config.yaml` |
 
-Output lands in `output/<id>/` (`voiceover.mp3`) alongside `voiceover_metadata.json` recording the engine, duration, word count, and timestamp.
+Output lands in `output/<id>/` (`voiceover.mp3`) alongside `voiceover_metadata.json` recording the engine, duration, word count, and timestamp. With `edge-tts` it also includes `voiceover.srt`, subtitles timed word by word; the other engines report no timings, so `subtitle_file` is `null` in their metadata.
 
 ---
 
