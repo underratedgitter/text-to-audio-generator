@@ -38,6 +38,9 @@ data/
 .DS_Store
 Thumbs.db
 
+# Downloaded TTS models
+models/
+
 # Large media files
 *.mp4
 *.mp3

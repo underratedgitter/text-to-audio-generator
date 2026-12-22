@@ -1,7 +1,8 @@
 """
 Voiceover Generation Module
 Generates AI voiceover from script using FREE TTS engines.
-Supports: edge-tts (recommended), gTTS (backup), pyttsx3 (offline, last resort)
+Supports: edge-tts (recommended), gTTS (backup), Kokoro (optional, offline),
+pyttsx3 (offline, last resort)
 """
 
 import asyncio
@@ -11,7 +12,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence
 
 try:
     import aiohttp
@@ -40,10 +41,27 @@ try:
 except ImportError:
     pyttsx3 = None
 
-from utils import Config, Logger, FileManager
+try:
+    from kokoro_onnx import Kokoro
+except ImportError:
+    Kokoro = None
+
+from utils import Config, Logger, FileManager, resolve_project_path
 
 EDGE_TTS_ATTEMPTS = 3
 EDGE_TTS_FIRST_RETRY_DELAY = 1  # seconds; doubles after each failed attempt
+
+# The first letter of a Kokoro voice is its language. Japanese (j) and Chinese (z)
+# need a separate phonemizer, so they are not supported.
+KOKORO_LANGUAGES = {
+    'a': 'en-us',
+    'b': 'en-gb',
+    'e': 'es',
+    'f': 'fr-fr',
+    'h': 'hi',
+    'i': 'it',
+    'p': 'pt-br',
+}
 
 
 class VoiceoverGenerator:
@@ -59,6 +77,13 @@ class VoiceoverGenerator:
         self.voice = config.get('tts.voice', 'en-US-JennyNeural')
         self.speaking_rate = config.get('tts.speaking_rate', 1.0)
         self.pitch = config.get('tts.pitch', 0)
+        self.kokoro_voice = config.get('tts.kokoro.voice', 'af_heart')
+        self.kokoro_model_path = resolve_project_path(
+            config.get('tts.kokoro.model', 'models/kokoro-v1.0.fp16.onnx')
+        )
+        self.kokoro_voices_path = resolve_project_path(
+            config.get('tts.kokoro.voices', 'models/voices-v1.0.bin')
+        )
 
     def generate_voiceover(self, script_data: Dict[str, Any], video_dir: Path) -> Dict[str, Any]:
         """
@@ -81,15 +106,15 @@ class VoiceoverGenerator:
         if not clean_text:
             raise ValueError("Nothing to speak: the text is empty once scene markers are removed")
 
-        if self.engine not in ('edge-tts', 'gtts', 'offline'):
+        if self.engine not in ('edge-tts', 'gtts', 'kokoro', 'offline'):
             raise ValueError(f"Unsupported TTS engine: {self.engine}")
 
         # Use a fallback chain so audio gets produced even when individual
         # engines fail: the configured engine first, then the online engines,
-        # and finally the fully-offline engine — so a run never fails just
+        # and finally the fully-offline engines — so a run never fails just
         # because the network does. Each engine only gets tried if installed.
         chain = [self.engine]
-        for engine in ('edge-tts', 'gtts', 'offline'):
+        for engine in ('edge-tts', 'gtts', 'kokoro', 'offline'):
             if engine not in chain:
                 chain.append(engine)
         engines_to_try = [
@@ -100,6 +125,12 @@ class VoiceoverGenerator:
             raise RuntimeError(
                 "No TTS engine is available. Install at least one of: "
                 "edge-tts, gtts, pyttsx3 (pip install pyttsx3 for offline TTS)"
+            )
+
+        if self.engine not in engines_to_try:
+            self.logger.warning(
+                f"{self.engine} is not available: its library or model files are "
+                f"missing. Using '{engines_to_try[0]}' instead..."
             )
 
         self._remove_partial_output(part_path)
@@ -113,6 +144,8 @@ class VoiceoverGenerator:
                     subtitles = self._generate_edge_tts(clean_text, part_path)
                 elif engine == 'gtts':
                     self._generate_gtts(clean_text, part_path)
+                elif engine == 'kokoro':
+                    self._generate_kokoro_tts(clean_text, part_path)
                 else:
                     self._generate_offline_tts(clean_text, part_path)
 
@@ -150,7 +183,7 @@ class VoiceoverGenerator:
             'subtitle_file': str(subtitle_path) if subtitles else None,
             'duration_seconds': duration,
             'engine': engine_used,
-            'voice': self.voice,
+            'voice': self.kokoro_voice if engine_used == 'kokoro' else self.voice,
             'speaking_rate': self.speaking_rate,
             'word_count': len(clean_text.split()),
             'generated_at': self.file_manager.get_timestamp()
@@ -165,11 +198,17 @@ class VoiceoverGenerator:
         return voiceover_data
 
     def _engine_available(self, engine: str) -> bool:
-        """Whether the requested engine's library is installed."""
+        """Whether the requested engine's library, and any model it needs, is installed."""
         if engine == 'edge-tts':
             return edge_tts is not None
         if engine == 'gtts':
             return gTTS is not None
+        if engine == 'kokoro':
+            return (
+                Kokoro is not None
+                and self.kokoro_model_path.is_file()
+                and self.kokoro_voices_path.is_file()
+            )
         if engine == 'offline':
             return pyttsx3 is not None
         return False
@@ -264,6 +303,27 @@ class VoiceoverGenerator:
             self.logger.error(f"Error generating gTTS voiceover: {e}")
             raise
 
+    def _generate_kokoro_tts(self, text: str, output_path: Path) -> None:
+        """Generate voiceover on this machine with the Kokoro neural model.
+        Requires ffmpeg on PATH for the MP3 conversion."""
+        language = KOKORO_LANGUAGES.get(str(self.kokoro_voice)[:1])
+        if language is None:
+            raise ValueError(f"Unsupported Kokoro voice: {self.kokoro_voice!r}")
+        self._require_ffmpeg()
+
+        kokoro = Kokoro(str(self.kokoro_model_path), str(self.kokoro_voices_path))
+        samples, sample_rate = kokoro.create(
+            text, voice=self.kokoro_voice, speed=self.speaking_rate, lang=language
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            render_path = Path(tmpdirname) / 'kokoro_render'
+            render_path.write_bytes(samples.tobytes())
+            # The render is bare 32-bit float samples, so ffmpeg needs the format.
+            self._convert_to_mp3(
+                render_path, output_path, ['-f', 'f32le', '-ar', str(sample_rate), '-ac', '1']
+            )
+
     def _generate_offline_tts(self, text: str, output_path: Path) -> None:
         """Last-resort engine: renders with the OS speech synthesizer through
         pyttsx3 (works with zero internet), then converts the render to MP3.
@@ -273,11 +333,7 @@ class VoiceoverGenerator:
                 "pyttsx3 not installed. Install with: pip install pyttsx3"
             )
 
-        if shutil.which('ffmpeg') is None:
-            raise RuntimeError(
-                "ffmpeg is required to convert the offline TTS output to "
-                "MP3. Install ffmpeg and retry."
-            )
+        self._require_ffmpeg()
 
         with tempfile.TemporaryDirectory() as tmpdirname:
             # macOS pyttsx3 backends write AIFF; render without the .mp3
@@ -295,28 +351,41 @@ class VoiceoverGenerator:
                 raise RuntimeError("Offline TTS produced no audio output")
             render_path = written[0]
 
-            # Convert with ffmpeg directly. pydub's from_file/export are
-            # deliberately avoided here: they shell out to ffprobe, a separate
-            # binary that many ffmpeg installs don't include, which would
-            # needlessly kill the last-resort engine.
-            command = [
-                'ffmpeg', '-y',
-                '-i', str(render_path),
-                '-codec:a', 'libmp3lame',
-                '-f', 'mp3',
-                str(output_path),
-            ]
-            try:
-                subprocess.run(
-                    command, check=True, capture_output=True, text=True
-                )
-            except subprocess.CalledProcessError as exc:
-                self.logger.error(
-                    f"ffmpeg conversion failed: {exc.stderr.strip()[-500:]}"
-                )
-                raise RuntimeError(
-                    "ffmpeg failed to convert the offline TTS render to MP3"
-                ) from exc
+            self._convert_to_mp3(render_path, output_path)
+
+    def _require_ffmpeg(self) -> None:
+        if shutil.which('ffmpeg') is None:
+            raise RuntimeError(
+                "ffmpeg is required to convert the offline TTS output to "
+                "MP3. Install ffmpeg and retry."
+            )
+
+    def _convert_to_mp3(
+        self, render_path: Path, output_path: Path, input_options: Sequence[str] = ()
+    ) -> None:
+        """Convert with ffmpeg directly. pydub's from_file/export are
+        deliberately avoided here: they shell out to ffprobe, a separate
+        binary that many ffmpeg installs don't include, which would
+        needlessly kill the last-resort engine."""
+        command = [
+            'ffmpeg', '-y',
+            *input_options,
+            '-i', str(render_path),
+            '-codec:a', 'libmp3lame',
+            '-f', 'mp3',
+            str(output_path),
+        ]
+        try:
+            subprocess.run(
+                command, check=True, capture_output=True, text=True
+            )
+        except subprocess.CalledProcessError as exc:
+            self.logger.error(
+                f"ffmpeg conversion failed: {exc.stderr.strip()[-500:]}"
+            )
+            raise RuntimeError(
+                "ffmpeg failed to convert the offline TTS render to MP3"
+            ) from exc
 
     def _run_offline_engine(self, text: str, render_path: Path) -> None:
         """Run one pyttsx3 render pass. Init a fresh engine each time —
