@@ -1,4 +1,4 @@
-"""Driver: run the real CLI pipeline with both online TTS engines disabled,
+"""Driver: run the real CLI pipeline with every other TTS engine disabled,
 forcing the fully-offline pyttsx3 engine end-to-end."""
 import sys
 from pathlib import Path
@@ -9,6 +9,7 @@ import voiceover
 
 voiceover.edge_tts = None  # simulate edge-tts not reachable
 voiceover.gTTS = None      # simulate gTTS not reachable
+voiceover.Kokoro = None    # also offline, but tried before pyttsx3
 
 import main as app
 
