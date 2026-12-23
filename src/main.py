@@ -41,6 +41,7 @@ class AudioPipeline:
             'status': 'success',
             'output_dir': str(video_dir),
             'audio_file': voiceover_data['audio_file'],
+            'subtitle_file': voiceover_data['subtitle_file'],
             'duration_seconds': voiceover_data['duration_seconds'],
             'engine': voiceover_data['engine'],
             'voice': voiceover_data['voice']
@@ -116,6 +117,8 @@ def main():
         result = pipeline.generate_audio(input_text, output_id=args.output_id)
         print("\n✓ Audio generated successfully")
         print(f"  Audio file: {result['audio_file']}")
+        if result['subtitle_file']:
+            print(f"  Subtitles: {result['subtitle_file']}")
         print(f"  Duration: {result['duration_seconds']:.1f} seconds")
         print(f"  Output directory: {result['output_dir']}")
         sys.exit(0)

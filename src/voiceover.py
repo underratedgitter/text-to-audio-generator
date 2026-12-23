@@ -107,9 +107,10 @@ class VoiceoverGenerator:
         engine_used = self.engine
         last_error = None
         for engine in engines_to_try:
+            subtitles = None
             try:
                 if engine == 'edge-tts':
-                    self._generate_edge_tts(clean_text, part_path)
+                    subtitles = self._generate_edge_tts(clean_text, part_path)
                 elif engine == 'gtts':
                     self._generate_gtts(clean_text, part_path)
                 else:
@@ -135,12 +136,18 @@ class VoiceoverGenerator:
         if last_error is not None:
             raise last_error
 
+        # Remove the previous run's subtitles: they do not match the new audio.
+        subtitle_path = video_dir / 'voiceover.srt'
+        subtitle_path.unlink(missing_ok=True)
         part_path.replace(output_path)
+        if subtitles:
+            subtitle_path.write_text(subtitles, encoding='utf-8')
         duration = self._get_audio_duration(output_path, clean_text)
 
         # Create voiceover data
         voiceover_data = {
             'audio_file': str(output_path),
+            'subtitle_file': str(subtitle_path) if subtitles else None,
             'duration_seconds': duration,
             'engine': engine_used,
             'voice': self.voice,
@@ -192,16 +199,17 @@ class VoiceoverGenerator:
 
         return text
 
-    def _generate_edge_tts(self, text: str, output_path: Path) -> None:
-        """Generate voiceover using Edge-TTS (FREE, high quality)."""
+    def _generate_edge_tts(self, text: str, output_path: Path) -> str:
+        """Generate voiceover using Edge-TTS (FREE, high quality).
+
+        Returns word-timed subtitles in SRT format."""
         if edge_tts is None:
             raise ImportError("edge-tts not installed. Install with: pip install edge-tts")
 
         for attempt in range(1, EDGE_TTS_ATTEMPTS + 1):
             try:
                 # Run async TTS generation
-                asyncio.run(self._async_edge_tts(text, output_path))
-                return
+                return asyncio.run(self._async_edge_tts(text, output_path))
             except EDGE_TTS_TRANSIENT_ERRORS as exc:
                 if attempt == EDGE_TTS_ATTEMPTS:
                     raise
@@ -212,7 +220,7 @@ class VoiceoverGenerator:
                 )
                 time.sleep(delay)
 
-    async def _async_edge_tts(self, text: str, output_path: Path):
+    async def _async_edge_tts(self, text: str, output_path: Path) -> str:
         """Async method for Edge-TTS"""
         # Adjust voice parameters
         rate = self._format_rate(self.speaking_rate)
@@ -221,9 +229,21 @@ class VoiceoverGenerator:
         # Generate speech. edge-tts only retries connections closed before any
         # audio, so its retry is off and _generate_edge_tts covers every case.
         communicate = edge_tts.Communicate(
-            text, self.voice, rate=rate, pitch=pitch_str, max_retries=0
+            text,
+            self.voice,
+            rate=rate,
+            pitch=pitch_str,
+            boundary='WordBoundary',
+            max_retries=0,
         )
-        await communicate.save(str(output_path))
+        subtitles = edge_tts.SubMaker()
+        with open(output_path, 'wb') as audio:
+            async for chunk in communicate.stream():
+                if chunk['type'] == 'audio':
+                    audio.write(chunk['data'])
+                else:
+                    subtitles.feed(chunk)
+        return subtitles.get_srt()
 
     def _generate_gtts(self, text: str, output_path: Path) -> None:
         """
