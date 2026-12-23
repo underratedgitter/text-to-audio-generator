@@ -33,6 +33,7 @@ except ImportError:
 
 try:
     from gtts import gTTS
+    from gtts.lang import tts_langs
 except ImportError:
     gTTS = None
 
@@ -284,6 +285,21 @@ class VoiceoverGenerator:
                     subtitles.feed(chunk)
         return subtitles.get_srt()
 
+    def _gtts_language(self) -> str:
+        """Language code gTTS uses for the configured voice, e.g. 'fr' for fr-FR-DeniseNeural"""
+        locale = re.search(r'\b([a-z]{2,3})-(?:[A-Z][a-z]{3}-)?([A-Z]{2})\b', str(self.voice))
+        if locale is None:
+            raise ValueError(f"gTTS cannot tell the language of voice {self.voice!r}")
+
+        language, region = locale.groups()
+        supported = tts_langs()
+        # The regional variant first: gTTS has its own fr-CA, pt-PT and zh-TW.
+        for code in (f'{language}-{region}', language):
+            code = GTTS_LANGUAGE_ALIASES.get(code, code)
+            if code in supported:
+                return code
+        raise ValueError(f"gTTS does not support the language of voice {self.voice!r}")
+
     def _generate_gtts(self, text: str, output_path: Path) -> None:
         """
         Generate voiceover using gTTS (FREE, basic quality)
@@ -294,7 +310,7 @@ class VoiceoverGenerator:
 
         try:
             # Create TTS object
-            tts = gTTS(text=text, lang='en', slow=False)
+            tts = gTTS(text=text, lang=self._gtts_language(), slow=False)
 
             # Save to file
             tts.save(str(output_path))
@@ -457,6 +473,15 @@ class VoiceoverGenerator:
 
         return english_voices
 
+
+# Languages gTTS names differently from the locale in the voice name.
+GTTS_LANGUAGE_ALIASES = {
+    'fil': 'tl',
+    'he': 'iw',
+    'jv': 'jw',
+    'nb': 'no',
+    'zh-HK': 'yue',
+}
 
 # Recommended voices for different styles
 RECOMMENDED_VOICES = {

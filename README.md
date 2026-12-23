@@ -27,7 +27,7 @@ tts:
   pitch: 0
 ```
 
-`edge-tts --list-voices` shows what else is available for Edge-TTS — hundreds of voices across dozens of languages.
+`edge-tts --list-voices` shows what else is available for Edge-TTS — hundreds of voices across dozens of languages. gTTS speaks the language of the configured voice, and is skipped if it does not support it.
 
 ---
 
