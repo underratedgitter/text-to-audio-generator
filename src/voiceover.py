@@ -9,11 +9,24 @@ import shutil
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
 try:
+    import aiohttp
     import edge_tts
+
+    # Outages, rate limits and dropped connections. An invalid voice or text the
+    # voice cannot speak would fail the same way again, so those are left out.
+    EDGE_TTS_TRANSIENT_ERRORS = (
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+        ConnectionError,
+        edge_tts.exceptions.ConnectionClosedBeforeAudio,
+        edge_tts.exceptions.IncompleteAudio,
+        edge_tts.exceptions.WebSocketError,
+    )
 except ImportError:
     edge_tts = None
 
@@ -28,6 +41,9 @@ except ImportError:
     pyttsx3 = None
 
 from utils import Config, Logger, FileManager
+
+EDGE_TTS_ATTEMPTS = 3
+EDGE_TTS_FIRST_RETRY_DELAY = 1  # seconds; doubles after each failed attempt
 
 
 class VoiceoverGenerator:
@@ -181,8 +197,20 @@ class VoiceoverGenerator:
         if edge_tts is None:
             raise ImportError("edge-tts not installed. Install with: pip install edge-tts")
 
-        # Run async TTS generation
-        asyncio.run(self._async_edge_tts(text, output_path))
+        for attempt in range(1, EDGE_TTS_ATTEMPTS + 1):
+            try:
+                # Run async TTS generation
+                asyncio.run(self._async_edge_tts(text, output_path))
+                return
+            except EDGE_TTS_TRANSIENT_ERRORS as exc:
+                if attempt == EDGE_TTS_ATTEMPTS:
+                    raise
+                delay = EDGE_TTS_FIRST_RETRY_DELAY * 2 ** (attempt - 1)
+                self.logger.warning(
+                    f"edge-tts attempt {attempt} of {EDGE_TTS_ATTEMPTS} failed "
+                    f"({type(exc).__name__}: {exc}). Retrying in {delay}s..."
+                )
+                time.sleep(delay)
 
     async def _async_edge_tts(self, text: str, output_path: Path):
         """Async method for Edge-TTS"""
@@ -190,8 +218,11 @@ class VoiceoverGenerator:
         rate = self._format_rate(self.speaking_rate)
         pitch_str = self._format_pitch(self.pitch)
 
-        # Generate speech
-        communicate = edge_tts.Communicate(text, self.voice, rate=rate, pitch=pitch_str)
+        # Generate speech. edge-tts only retries connections closed before any
+        # audio, so its retry is off and _generate_edge_tts covers every case.
+        communicate = edge_tts.Communicate(
+            text, self.voice, rate=rate, pitch=pitch_str, max_retries=0
+        )
         await communicate.save(str(output_path))
 
     def _generate_gtts(self, text: str, output_path: Path) -> None:

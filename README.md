@@ -14,7 +14,7 @@ Turns text into an MP3 voiceover, from the command line or a small desktop windo
 
 All engines are imported defensively — if an engine is not installed, the tool skips it rather than failing at import.
 
-When generating audio, `VoiceoverGenerator` uses an automatic fallback chain: it tries the configured engine first, then attempts any remaining available engines (`edge-tts`, `gtts`, `offline`) before raising an error. If an engine fails mid-stream or produces an empty file, the partial file is cleaned up before trying the next engine. Audio is written to `voiceover.mp3.part` and renamed to `voiceover.mp3` only once it is complete, so a failed run never leaves a broken MP3 or replaces an earlier good one.
+When generating audio, `VoiceoverGenerator` uses an automatic fallback chain: it tries the configured engine first, then attempts any remaining available engines (`edge-tts`, `gtts`, `offline`) before raising an error. Dropped connections, timeouts and rate limits from `edge-tts` are tried up to three times, waiting 1 and then 2 seconds, before falling back. If an engine fails mid-stream or produces an empty file, the partial file is cleaned up before trying the next engine. Audio is written to `voiceover.mp3.part` and renamed to `voiceover.mp3` only once it is complete, so a failed run never leaves a broken MP3 or replaces an earlier good one.
 
 Set the engine and voice in `config/config.yaml`:
 

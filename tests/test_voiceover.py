@@ -1,7 +1,11 @@
-import pytest
-
+import asyncio
+import json
 import shutil
 import types
+
+import aiohttp
+from edge_tts import exceptions as edge_exceptions
+import pytest
 
 from utils import Config
 import voiceover as voiceover_module
@@ -358,3 +362,93 @@ def test_offline_conversion_names_the_mp3_format(generator, tmp_path, monkeypatc
     result = generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
 
     assert result["engine"] == "offline"
+
+
+class FakeEdgeService:
+    """Stands in for edge_tts.Communicate: raises each queued error, then succeeds."""
+
+    def __init__(self, errors):
+        self.errors = list(errors)
+        self.calls = 0
+
+    def __call__(self, text, voice, **options):
+        # edge-tts has its own narrower retry; two nested loops would multiply.
+        assert options["max_retries"] == 0
+        self.calls += 1
+        return self
+
+    async def save(self, path):
+        with open(path, "wb") as fh:
+            fh.write(b"truncated")
+            if self.errors:
+                raise self.errors.pop(0)
+        with open(path, "wb") as fh:
+            fh.write(b"complete mp3")
+
+
+@pytest.fixture
+def delays(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(voiceover_module.time, "sleep", recorded.append)
+    return recorded
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        aiohttp.ClientConnectionError("network down"),
+        asyncio.TimeoutError(),
+        edge_exceptions.WebSocketError("socket error"),
+        edge_exceptions.IncompleteAudio("closed early"),
+        edge_exceptions.ConnectionClosedBeforeAudio("rate limited"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_edge_tts_retries_transient_errors_with_backoff(
+    generator, tmp_path, monkeypatch, delays, error
+):
+    service = FakeEdgeService([error, error])
+    monkeypatch.setattr(voiceover_module.edge_tts, "Communicate", service)
+
+    result = generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert result["engine"] == "edge-tts"
+    assert (tmp_path / "voiceover.mp3").read_bytes() == b"complete mp3"
+    assert service.calls == 3
+    assert delays == [1, 2]
+
+
+def test_edge_tts_falls_back_after_the_last_attempt(generator, tmp_path, monkeypatch, delays):
+    service = FakeEdgeService([aiohttp.ClientConnectionError("network down")] * 3)
+    monkeypatch.setattr(voiceover_module.edge_tts, "Communicate", service)
+    monkeypatch.setattr(
+        generator, "_generate_gtts", lambda text, path: path.write_bytes(b"gtts mp3")
+    )
+
+    result = generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert service.calls == 3
+    assert result["engine"] == "gtts"
+    metadata = json.loads((tmp_path / "voiceover_metadata.json").read_text(encoding="utf-8"))
+    assert metadata["engine"] == "gtts"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ValueError("Invalid voice"), edge_exceptions.NoAudioReceived("unspeakable text")],
+    ids=lambda error: type(error).__name__,
+)
+def test_edge_tts_does_not_retry_errors_a_retry_cannot_fix(
+    generator, tmp_path, monkeypatch, delays, error
+):
+    service = FakeEdgeService([error])
+    monkeypatch.setattr(voiceover_module.edge_tts, "Communicate", service)
+    monkeypatch.setattr(
+        generator, "_generate_gtts", lambda text, path: path.write_bytes(b"gtts mp3")
+    )
+
+    result = generator.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert service.calls == 1
+    assert delays == []
+    assert result["engine"] == "gtts"
