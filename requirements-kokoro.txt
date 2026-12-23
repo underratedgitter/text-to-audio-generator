@@ -1,0 +1,3 @@
+# Optional offline neural engine; the README lists the model files it needs.
+# Installs phonemizer and espeak-ng, which are GPL-3.0.
+kokoro-onnx>=0.6.1

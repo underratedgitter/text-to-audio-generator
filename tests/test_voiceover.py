@@ -1,3 +1,4 @@
+import array
 import asyncio
 import json
 import shutil
@@ -500,3 +501,84 @@ def test_pipeline_reports_the_subtitle_file(generator, tmp_path, monkeypatch):
     result = pipeline.generate_audio("Hello world.", output_id="captions")
 
     assert result["subtitle_file"] == str(tmp_path / "output" / "captions" / "voiceover.srt")
+
+
+class FakeKokoro:
+    """Stands in for kokoro_onnx.Kokoro, returning two float samples."""
+
+    requests = []
+
+    def __init__(self, model_path, voices_path):
+        pass
+
+    def create(self, text, voice, speed, lang):
+        self.requests.append((text, voice, speed, lang))
+        return array.array("f", [0.0, 0.5]), 24000
+
+
+@pytest.fixture
+def kokoro(generator, tmp_path, monkeypatch):
+    """A generator with Kokoro installed and set as the engine, and ffmpeg faked."""
+
+    def fake_ffmpeg(command, check=None, capture_output=None, text=None):
+        source = command.index("-i")
+        assert command[2:source] == ["-f", "f32le", "-ar", "24000", "-ac", "1"]
+        with open(command[source + 1], "rb") as render, open(command[-1], "wb") as out:
+            out.write(b"mp3 of " + render.read())
+
+    generator.engine = "kokoro"
+    generator.kokoro_model_path = tmp_path / "kokoro.onnx"
+    generator.kokoro_voices_path = tmp_path / "voices.bin"
+    generator.kokoro_model_path.write_bytes(b"model")
+    generator.kokoro_voices_path.write_bytes(b"voices")
+    monkeypatch.setattr(FakeKokoro, "requests", [])
+    monkeypatch.setattr(voiceover_module, "Kokoro", FakeKokoro)
+    monkeypatch.setattr(voiceover_module, "pyttsx3", None)
+    monkeypatch.setattr(voiceover_module.subprocess, "run", fake_ffmpeg)
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/ffmpeg")
+    return generator
+
+
+def test_kokoro_generates_audio_offline(kokoro, tmp_path):
+    kokoro.kokoro_voice = "bf_emma"
+    kokoro.speaking_rate = 1.2
+
+    result = kokoro.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert FakeKokoro.requests == [("Hello world.", "bf_emma", 1.2, "en-gb")]
+    samples = array.array("f", [0.0, 0.5]).tobytes()
+    assert (tmp_path / "voiceover.mp3").read_bytes() == b"mp3 of " + samples
+    assert result["engine"] == "kokoro"
+    assert result["voice"] == "bf_emma"
+
+
+def test_kokoro_is_tried_after_the_online_engines(kokoro, tmp_path):
+    # The no_tts_service fixture makes both online engines fail.
+    kokoro.engine = "edge-tts"
+
+    result = kokoro.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert result["engine"] == "kokoro"
+
+
+@pytest.mark.parametrize("missing", ["kokoro_model_path", "kokoro_voices_path"])
+def test_kokoro_without_its_model_files_falls_back(kokoro, tmp_path, monkeypatch, missing):
+    getattr(kokoro, missing).unlink()
+    monkeypatch.setattr(
+        kokoro, "_generate_edge_tts", lambda text, path: path.write_bytes(b"edge") and ""
+    )
+
+    result = kokoro.generate_voiceover({"full_script": "Hello world."}, tmp_path)
+
+    assert result["engine"] == "edge-tts"
+    assert FakeKokoro.requests == []
+
+
+@pytest.mark.parametrize("voice", ["jf_alpha", "zf_xiaobei", ""])
+def test_kokoro_rejects_voices_it_cannot_pronounce(kokoro, tmp_path, monkeypatch, voice):
+    kokoro.kokoro_voice = voice
+    monkeypatch.setattr(voiceover_module, "edge_tts", None)
+    monkeypatch.setattr(voiceover_module, "gTTS", None)
+
+    with pytest.raises(ValueError, match="Unsupported Kokoro voice"):
+        kokoro.generate_voiceover({"full_script": "Hello world."}, tmp_path)

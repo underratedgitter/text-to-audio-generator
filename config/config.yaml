@@ -1,10 +1,14 @@
 # Text-to-Audio Configuration
 
 tts:
-  engine: "edge-tts"  # edge-tts or gtts
+  engine: "edge-tts"  # edge-tts, gtts, kokoro or offline
   voice: "en-US-JennyNeural"
   speaking_rate: 1.0
   pitch: 0
+  kokoro:  # optional offline engine, see README
+    model: "models/kokoro-v1.0.fp16.onnx"
+    voices: "models/voices-v1.0.bin"
+    voice: "af_heart"
 
 logging:
   level: "INFO"
