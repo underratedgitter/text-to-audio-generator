@@ -13,8 +13,6 @@ ENV/
 .env
 
 # API Credentials
-config/youtube_credentials.json
-config/youtube_token.json
 config/*.json
 
 # Output files
